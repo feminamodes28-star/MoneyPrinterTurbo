@@ -419,7 +419,13 @@ def combine_videos(
             clip_file = f"{output_dir}/temp-clip-{i+1}.mp4"
             clip.write_videofile(clip_file, logger=None, fps=fps, codec=video_codec)
 
-            # Store clip duration before closing
+            # skip corrupted clip
+            clip_failed = int(os.path.getsize(clip_file)) < 1000 if os.path.exists(clip_file) else True
+            if clip_failed:
+                logger.debug(f"skip file {clip_file} is corrupted, skip")
+                close_clip(clip)
+                continue
+
             clip_duration_saved = clip.duration
             close_clip(clip)
 

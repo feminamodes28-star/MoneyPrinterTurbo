@@ -140,6 +140,14 @@ def get_mimo_voices() -> list[str]:
     return [f"mimo:{voice}-{gender}" for voice, gender in voices_with_gender]
 
 
+defined_edge_voices = {
+    "Edge TTS": [
+        "id-ID-GadisNeural",
+        "id-ID-ArdiNeural",
+        "en-US-JennyNeural",
+        "en-US-GuyNeural",
+    ]
+}
 def get_all_azure_voices(filter_locals=None) -> list[str]:
     azure_voices_str = """
 Name: af-ZA-AdriNeural
@@ -1185,6 +1193,36 @@ def is_mimo_voice(voice_name: str):
     return voice_name.startswith("mimo:")
 
 
+def is_edge_voice(voice_name: str) -> bool:
+    """检查是否是Edge TTS的声音"""
+    voices = []
+    for lst in defined_edge_voices.values():
+        voices.extend(lst)
+    return voice_name in voices
+    """检查是否是 Xiaomi MiMo TTS 的声音"""
+    return voice_name.startswith("mimo:")
+
+
+
+def edge_tts_v1(text: str, voice_name: str, voice_rate: float, voice_file: str):
+    """
+    Synchronous wrapper for edge_tts.
+    """
+    import edge_tts
+    import asyncio
+    try:
+        asyncio.run(_edge_tts_impl(text, voice_name, voice_rate, voice_file))
+        return voice_file
+    except Exception as e:
+        from loguru import logger
+        logger.error(f"edge_tts_v1 failed: {e}")
+        return None
+
+async def _edge_tts_impl(text: str, voice_name: str, voice_rate: float, voice_file: str):
+    rate_str = f"+{int((voice_rate - 1.0) * 100)}%" if voice_rate >= 1.0 else f"{int((voice_rate - 1.0) * 100)}%"
+    communicate = edge_tts.Communicate(text, voice_name, rate=rate_str)
+    await communicate.save(voice_file)
+
 def tts(
     text: str,
     voice_name: str,
@@ -1235,7 +1273,7 @@ def tts(
         else:
             logger.error(f"Invalid mimo voice name format: {voice_name}")
             return None
-    return azure_tts_v1(text, voice_name, voice_rate, voice_file)
+    return edge_tts_v1(text, voice_name, voice_rate, voice_file)
 
 
 def convert_rate_to_percent(rate: float) -> str:

@@ -75,6 +75,8 @@ if "ui_language" not in st.session_state:
 if "local_video_materials" not in st.session_state:
     # 记住用户最近一次已经落盘的本地素材，避免仅修改文案后二次生成时丢失素材列表。
     st.session_state["local_video_materials"] = []
+if "completed_videos" not in st.session_state:
+    st.session_state["completed_videos"] = []
 
 # 加载语言文件
 locales = utils.load_locales(i18n_dir)
@@ -106,15 +108,11 @@ with lang_col:
         config.ui["language"] = code
 
 support_locales = [
-    "zh-CN",
-    "zh-HK",
-    "zh-TW",
-    "de-DE",
     "en-US",
-    "fr-FR",
+    "id-ID",
+    "zh-CN",
     "vi-VN",
     "th-TH",
-    "tr-TR",
 ]
 
 
@@ -747,6 +745,7 @@ with middle_panel:
         # 添加TTS服务器选择下拉框
         tts_servers = [
             ("azure-tts-v1", "Azure TTS V1"),
+            ("edge-tts", "Edge TTS"),
             ("azure-tts-v2", "Azure TTS V2"),
             ("siliconflow", "SiliconFlow TTS"),
             ("gemini-tts", "Google Gemini TTS"),
@@ -780,6 +779,8 @@ with middle_panel:
         elif selected_tts_server == "gemini-tts":
             # 获取Gemini TTS的声音列表
             filtered_voices = voice.get_gemini_voices()
+        elif selected_tts_server == "edge-tts":
+            filtered_voices = voice.defined_edge_voices["Edge TTS"]
         elif selected_tts_server == "mimo-tts":
             # 获取 Xiaomi MiMo TTS 的预置音色列表
             filtered_voices = voice.get_mimo_voices()
@@ -1149,6 +1150,93 @@ with right_panel:
                     st.success(tr("Pixabay API Key deleted successfully"))
 
 start_button = st.button(tr("Generate Video"), use_container_width=True, type="primary")
+# Make sure videos dir exists
+videos_serve_dir = "/var/www/clients/videos"
+os.makedirs(videos_serve_dir, exist_ok=True)
+
+# Sidebar: navigation & logout
+sidebar_action = None
+with st.sidebar:
+    st.markdown("### 🎬 MoneyPrinterTurbo")
+    page = st.radio(
+        "Menu",
+        ["🎥 Generate Video", "📁 Completed Videos", "⚙️ Settings"],
+        label_visibility="collapsed",
+        key="nav_page",
+    )
+    st.markdown("---")
+    logout_clicked = st.button("🚪 Logout", type="secondary", use_container_width=True)
+    if logout_clicked:
+        # Clear any session
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        # Redirect to money-logout which returns 401, then redirect with invalid:invalid@ to clear auth
+        st.markdown(
+            """
+            <meta http-equiv="refresh" content="0;url=http://invalid:invalid@62.171.181.208/money/">
+            """,
+            unsafe_allow_html=True,
+        )
+        st.info("Logging out...")
+        st.stop()
+
+if page == "📁 Completed Videos":
+    st.title("📁 Completed Videos")
+    # Scan both storage dirs for real video files
+    found = []
+    for dir_path in [utils.storage_dir("videos"), "/var/www/clients/videos"]:
+        if not os.path.isdir(dir_path):
+            continue
+        for fname in sorted(os.listdir(dir_path), reverse=True):
+            if fname.endswith(".mp4"):
+                fpath = os.path.join(dir_path, fname)
+                fsize = os.path.getsize(fpath)
+                if fsize < 1024:
+                    continue
+                url_prefix = dir_path.replace("/var/www/clients/videos", "http://62.171.181.208/videos")
+                # If it's the storage dir, the scheme is different — use direct URL
+                video_url = f"http://62.171.181.208/videos/{fname}"
+                found.append({"filename": fname, "url": video_url, "size": fsize})
+                if len(found) >= 20:
+                    break
+    if not found:
+        st.info("No completed videos yet. Generate one first!")
+    else:
+        for vid in found:
+            with st.container(border=True):
+                cols = st.columns([3, 1, 1])
+                with cols[0]:
+                    st.write(f"**{vid['filename']}** ({round(vid['size']/1024/1024, 1)}MB)")
+                    st.video(vid["url"])
+                with cols[1]:
+                    st.caption("Download")
+                    st.markdown(f"<a href='{vid['url']}' download style='text-decoration:none;'><button style='background-color:#4CAF50;color:white;padding:8px 16px;border:none;border-radius:4px;cursor:pointer;width:100%;'>💾 Download</button></a>", unsafe_allow_html=True)
+                with cols[2]:
+                    st.caption("Delete")
+                    delete_key = f"delete_pop_{vid['filename']}"
+                    with st.popover("🗑️ Delete", use_container_width=True):
+                        st.warning(f"Are you sure you want to delete **{vid['filename']}**?")
+                        st.caption("This action cannot be undone — file will be permanently removed from the server.")
+                        col_yes, col_no = st.columns(2)
+                        with col_yes:
+                            confirm_key = f"confirm_del_{vid['filename']}"
+                            if st.button("✅ Yes, Delete", key=confirm_key, type="primary", use_container_width=True):
+                                deleted = False
+                                for dir_path in [utils.storage_dir("videos"), "/var/www/clients/videos"]:
+                                    fp = os.path.join(dir_path, vid['filename'])
+                                    if os.path.exists(fp):
+                                        os.remove(fp)
+                                        deleted = True
+                                if deleted:
+                                    st.success(f"Deleted {vid['filename']}")
+                                    st.rerun()
+                                else:
+                                    st.error("File not found")
+                        with col_no:
+                            if st.button("❌ Cancel", key=f"cancel_del_{vid['filename']}", use_container_width=True):
+                                st.rerun()
+    st.stop()
+
 if start_button:
     config.save_config()
     task_id = str(uuid4())
@@ -1249,6 +1337,32 @@ if start_button:
                 player_cols[i * 2 + 1].video(url)
     except Exception:
         pass
+
+    # Save to session for Completed Videos page
+    if video_files:
+        for url in video_files:
+            filename = os.path.basename(url)
+            # Try to read file for download button
+            vid_data = None
+            file_path = None
+            for prefix in [utils.storage_dir("videos"), "/var/www/clients/videos"]:
+                fp = os.path.join(prefix, filename)
+                if os.path.exists(fp):
+                    file_path = fp
+                    break
+            if file_path:
+                try:
+                    with open(file_path, "rb") as f:
+                        vid_data = f.read()
+                except:
+                    pass
+            st.session_state["completed_videos"].append({
+                "subject": params.video_subject or "Untitled",
+                "url": url,
+                "filename": filename,
+                "data": vid_data,
+                "duration": result.get("duration", 0),
+            })
 
     open_task_folder(task_id)
     logger.info(tr("Video Generation Completed"))
